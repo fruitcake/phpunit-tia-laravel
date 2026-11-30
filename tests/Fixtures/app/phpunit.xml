@@ -2,6 +2,7 @@
 <phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
          bootstrap="bootstrap.php"
+         cacheDirectory=".phpunit.cache"
 >
     <testsuites>
         <testsuite name="Unit">
@@ -18,9 +19,15 @@
         </include>
     </source>
 
+    <testImpactAnalysis>
+        <watch>
+            <directory suffix="">config</directory>
+            <directory suffix="">database/seeders</directory>
+            <file>.env.testing</file>
+        </watch>
+    </testImpactAnalysis>
+
     <extensions>
-        <bootstrap class="JMac\Testing\PhpUnit\Tia\Extension">
-            <parameter name="storage" value="local"/>
-        </bootstrap>
+        <bootstrap class="Fruitcake\PhpUnitTia\Laravel\Extension"/>
     </extensions>
 </phpunit>

@@ -8,10 +8,8 @@ namespace Fruitcake\PhpUnitTia\Laravel;
  * The files the running test used that its line coverage cannot show,
  * collected until the test is torn down.
  *
- * Handing them over before tearDown() would lose part of them: phpunit-tia
- * only accepts them once PHPUnit reports the test as prepared, which happens
- * after setUp(). Holding them here keeps what setUp() did too: a request, a
- * seeder, a factory.
+ * Relative paths are resolved against the working directory, as PHPUnit's
+ * registerFixture() does.
  */
 final class UsedFiles
 {

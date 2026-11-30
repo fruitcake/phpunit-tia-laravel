@@ -10,7 +10,8 @@ use Fruitcake\PhpUnitTia\Laravel\Collectors\Livewire;
 use Fruitcake\PhpUnitTia\Laravel\Collectors\Queries;
 use Fruitcake\PhpUnitTia\Laravel\Collectors\Views;
 use Illuminate\Contracts\Foundation\Application;
-use JMac\Testing\PhpUnit\Tia\Tia;
+use PHPUnit\TextUI\Configuration\Registry;
+use Throwable;
 
 /**
  * Collects the Laravel files a test uses that its coverage cannot see,
@@ -24,7 +25,7 @@ final class Recorder
 
     /**
      * The built-in collectors, created once per run so what they read, such
-     * as the migrations, is kept between tests.
+     * as the tables of a query, is kept between tests.
      *
      * @return list<Collector>
      */
@@ -51,10 +52,15 @@ final class Recorder
     }
 
     /**
-     * Whether this run records which files each test uses.
+     * Whether this PHPUnit run records test impact data.
      */
     public static function isRecording(): bool
     {
-        return Tia::isRecording();
+        try {
+            return Registry::get()->recordTestImpactData();
+        } catch (Throwable) {
+            // Not inside a PHPUnit run that has a configuration.
+            return false;
+        }
     }
 }
