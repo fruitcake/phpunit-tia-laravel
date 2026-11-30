@@ -6,8 +6,8 @@ namespace Fruitcake\PhpUnitTia\Laravel\Tests\Feature;
 
 use Fruitcake\PhpUnitTia\Laravel\Recorder;
 use Illuminate\Support\Facades\DB;
-use JMac\Testing\PhpUnit\Tia\Tia;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\TextUI\Configuration\Registry;
 
 final class RecordsUsedFilesTest extends TestCase
 {
@@ -21,10 +21,8 @@ final class RecordsUsedFilesTest extends TestCase
     #[Test]
     public function it_keeps_what_set_up_used(): void
     {
-        $this->assertLinked([
-            'database/migrations/2024_01_01_000000_create_users_table.php',
-            'resources/views/partials/total.blade.php',
-        ]);
+        $this->assertLinked(['resources/views/partials/total.blade.php']);
+        $this->assertContains(self::tableFile('users'), $this->linked());
     }
 
     #[Test]
@@ -38,29 +36,29 @@ final class RecordsUsedFilesTest extends TestCase
     }
 
     #[Test]
-    public function it_hands_the_links_over_in_tear_down(): void
+    public function it_registers_the_files_as_fixtures_in_tear_down(): void
     {
         view('users.index')->render();
 
-        $this->assertSame([], $this->results->links(), 'nothing is linked before tearDown()');
+        $this->assertNotContains(self::app('resources/views/users/index.blade.php'), $this->registeredFixtures(), 'nothing is registered before tearDown()');
 
         $this->tearDownRecordsUsedFiles();
 
-        $this->assertContains(self::app('resources/views/users/index.blade.php'), array_map(realpath(...), $this->results->links()[self::TEST_FILE]));
+        $this->assertContains(self::app('resources/views/users/index.blade.php'), $this->registeredFixtures());
     }
 
     #[Test]
-    public function it_records_nothing_when_the_run_does_not_record(): void
+    public function it_leaves_out_a_file_that_is_gone(): void
     {
-        Tia::recordInto(null);
-        $this->setUpRecordsUsedFiles();
+        $this->registerUsedFiles(self::APP.'/resources/views/gone.blade.php');
 
-        view('users.index')->render();
+        $this->assertSame([], $this->registeredFixturesThatCannotBeResolved());
+    }
 
-        // Recording again before the hand-off: anything collected would land.
-        Tia::recordInto($this->results);
-
-        $this->assertSame([], $this->linked());
+    #[Test]
+    public function only_a_recording_run_records(): void
+    {
+        $this->assertSame(Registry::get()->recordTestImpactData(), Recorder::isRecording());
     }
 
     #[Test]

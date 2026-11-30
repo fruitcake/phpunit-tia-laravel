@@ -4,18 +4,19 @@ declare(strict_types=1);
 
 namespace Fruitcake\PhpUnitTia\Laravel\Tests\Feature;
 
+use Fruitcake\PhpUnitTia\Laravel\Collectors\Queries;
+use Fruitcake\PhpUnitTia\Laravel\MigrationFixtures;
+use Fruitcake\PhpUnitTia\Laravel\Recorder;
 use Fruitcake\PhpUnitTia\Laravel\RecordsUsedFiles;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\ServiceProvider as InertiaServiceProvider;
-use JMac\Testing\PhpUnit\Tia\ResultCollector;
-use JMac\Testing\PhpUnit\Tia\Tia;
 use Livewire\LivewireServiceProvider;
 use Orchestra\Testbench\TestCase as Testbench;
 
 /**
  * A Laravel application on the views, migrations, Livewire components and
- * Inertia pages of tests/Fixtures/app, with the extension's ResultCollector
- * standing in for a recording run.
+ * Inertia pages of tests/Fixtures/app, recording as a run that records test
+ * impact data would.
  */
 abstract class TestCase extends Testbench
 {
@@ -26,31 +27,50 @@ abstract class TestCase extends Testbench
 
     protected const string MODULE_MIGRATIONS = __DIR__.'/../Fixtures/module-migrations';
 
-    protected const string TEST_FILE = 'tests/Feature/SomeTest.php';
+    /** Where this run's MigrationFixtures are, as Extension::bootstrap() writes them. */
+    protected static string $fixtures;
 
-    protected ResultCollector $results;
+    public static function setUpBeforeClass(): void
+    {
+        parent::setUpBeforeClass();
+
+        self::$fixtures = sys_get_temp_dir().'/phpunit-tia-laravel-fixtures-'.getmypid();
+
+        self::migrationFixtures()->write();
+    }
 
     protected function setUp(): void
     {
-        $this->results = new ResultCollector;
-        Tia::recordInto($this->results);
-
         parent::setUp();
 
         $this->beforeTestIsPrepared();
-
-        // PHPUnit reports the test as prepared only after setUp().
-        $this->results->testPrepared(static::class.'::'.$this->name(), self::TEST_FILE);
     }
 
-    protected function tearDown(): void
+    protected function shouldRecordUsedFiles(): bool
     {
-        parent::tearDown();
-
-        Tia::reset();
+        return true;
     }
 
-    /** What a test's own setUp() would do, before PHPUnit sees it as running. */
+    protected function usedFileCollectors(): array
+    {
+        return array_map(
+            static fn (object $collector): object => $collector instanceof Queries ? new Queries(self::migrationFixtures()) : $collector,
+            Recorder::defaultCollectors(),
+        );
+    }
+
+    protected static function migrationFixtures(): MigrationFixtures
+    {
+        return new MigrationFixtures(self::$fixtures, [(string) realpath(self::APP.'/database/migrations'), (string) realpath(self::MODULE_MIGRATIONS)]);
+    }
+
+    /** The MigrationFixtures file of a table. */
+    protected static function tableFile(string $table): string
+    {
+        return (string) realpath(self::$fixtures.'/'.$table.'.txt');
+    }
+
+    /** What a test's own setUp() would do, after the application is created. */
     protected function beforeTestIsPrepared(): void {}
 
     protected function getPackageProviders($app): array
@@ -81,7 +101,7 @@ abstract class TestCase extends Testbench
     }
 
     /**
-     * What the test linked so far, as tearDown() would hand it over.
+     * What the test linked so far, as tearDown() registers it.
      *
      * @return list<string> real paths
      */
@@ -89,10 +109,7 @@ abstract class TestCase extends Testbench
     {
         $this->registerUsedFiles(...$this->usedFiles?->all() ?? []);
 
-        return array_map(
-            static fn (string $file): string => realpath($file) ?: $file,
-            $this->results->links()[self::TEST_FILE] ?? [],
-        );
+        return $this->registeredFixtures();
     }
 
     /**

@@ -8,8 +8,8 @@ use RuntimeException;
 use Symfony\Component\Process\Process;
 
 /**
- * A copy of tests/Fixtures/app in its own git repository, run with the real
- * PHPUnit binary and a coverage driver, as Pest's TIA feature tests do.
+ * A copy of tests/Fixtures/app, run with the real PHPUnit binary and a
+ * coverage driver.
  *
  * The fixture shares this package's vendor/ through a symlink, so it runs
  * against the working copy of the package.
@@ -18,34 +18,23 @@ final class Project
 {
     private const string FIXTURE = __DIR__.'/../Fixtures/app';
 
-    private const array GIT_ENV = [
-        'GIT_AUTHOR_NAME' => 'Test',
-        'GIT_AUTHOR_EMAIL' => 'test@example.com',
-        'GIT_COMMITTER_NAME' => 'Test',
-        'GIT_COMMITTER_EMAIL' => 'test@example.com',
-        'GIT_CONFIG_NOSYSTEM' => '1',
-    ];
-
     private function __construct(public readonly string $path) {}
 
     /**
-     * A committed copy of the fixture on `main`, without a graph yet.
+     * A copy of the fixture, without test impact data yet.
      */
     public static function make(): self
     {
         $project = new self(self::temporaryDirectory());
 
-        self::copy(self::FIXTURE, $project->path);
+        self::run(['cp', '-R', self::FIXTURE.'/.', $project->path]);
         symlink(dirname(__DIR__, 2).'/vendor', $project->path.'/vendor');
-
-        $project->git('init', '-q', '-b', 'main');
-        $project->commit('Initial commit');
 
         return $project;
     }
 
     /**
-     * An independent copy of this project, graph and git history included.
+     * An independent copy of this project, test impact data included.
      */
     public function clone(): self
     {
@@ -67,16 +56,28 @@ final class Project
         file_put_contents($path, $contents);
     }
 
-    public function commit(string $message): void
+    public function read(string $relative): string
     {
-        $this->git('add', '-A');
-        $this->git('commit', '-q', '--allow-empty', '-m', $message);
+        return (string) file_get_contents($this->path.'/'.$relative);
     }
 
     /**
-     * @param  array<string, string>  $environment
+     * A full run that records test impact data.
      */
-    public function phpunit(array $environment = []): Result
+    public function record(): Result
+    {
+        return $this->phpunit('--record-test-impact-data');
+    }
+
+    /**
+     * A run of only the tests that what changed since the recording can affect.
+     */
+    public function onlyImpacted(): Result
+    {
+        return $this->phpunit('--only-impacted');
+    }
+
+    public function phpunit(string ...$arguments): Result
     {
         $junit = $this->path.'/storage/junit.xml';
         @unlink($junit);
@@ -89,9 +90,10 @@ final class Project
                 '-d', 'xdebug.mode=coverage',
                 $this->path.'/vendor/bin/phpunit',
                 '--log-junit', $junit,
+                ...$arguments,
             ],
             $this->path,
-            [...self::GIT_ENV, 'PARATEST' => false, 'PHPUNIT_TIA' => false, 'PHPUNIT_TIA_FRESH' => false, ...$environment],
+            ['PARATEST' => false],
         );
 
         $process->setTimeout(120.0);
@@ -116,23 +118,13 @@ final class Project
         return extension_loaded('pcov') || extension_loaded('xdebug');
     }
 
-    private function git(string ...$arguments): void
-    {
-        self::run(['git', ...$arguments], $this->path);
-    }
-
     /**
      * @param  list<string>  $command
      */
     private static function run(array $command, ?string $cwd = null): void
     {
-        $process = new Process($command, $cwd, self::GIT_ENV);
+        $process = new Process($command, $cwd);
         $process->mustRun();
-    }
-
-    private static function copy(string $from, string $to): void
-    {
-        self::run(['cp', '-R', $from.'/.', $to]);
     }
 
     private static function temporaryDirectory(): string

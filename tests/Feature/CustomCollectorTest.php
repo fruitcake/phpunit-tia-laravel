@@ -19,7 +19,7 @@ final class CustomCollectorTest extends TestCase
 {
     protected function usedFileCollectors(): array
     {
-        return [new Queries, new TranslationFiles];
+        return [new Queries(self::migrationFixtures()), new TranslationFiles];
     }
 
     #[Test]
@@ -31,8 +31,8 @@ final class CustomCollectorTest extends TestCase
 
         $linked = $this->linked();
 
-        $this->assertContains(self::app('database/migrations/2024_01_02_000000_create_invoices_table.php'), $linked);
-        $this->assertContains($this->app->langPath('en/invoices.php'), $linked);
+        $this->assertContains(self::tableFile('invoices'), $linked);
+        $this->assertContains(self::app('lang/en/invoices.php'), $linked);
         $this->assertNotContains(self::app('resources/views/partials/total.blade.php'), $linked);
     }
 }
@@ -44,9 +44,9 @@ final class TranslationFiles implements Collector
 {
     public function register(Application $app, UsedFiles $files): void
     {
-        $app->afterResolving('translator', static function ($translator) use ($app, $files): void {
-            $translator->handleMissingKeysUsing(static function (string $key) use ($app, $files): string {
-                $files->add($app->langPath('en/'.explode('.', $key)[0].'.php'));
+        $app->afterResolving('translator', static function ($translator) use ($files): void {
+            $translator->handleMissingKeysUsing(static function (string $key) use ($files): string {
+                $files->add(__DIR__.'/../Fixtures/app/lang/en/'.explode('.', $key)[0].'.php');
 
                 return $key;
             });

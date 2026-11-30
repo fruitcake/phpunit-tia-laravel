@@ -1,45 +1,33 @@
-# phpunit-tia for Laravel
+# PHPUnit test impact analysis for Laravel
 
-Laravel support for [phpunit-tia](https://github.com/jasonmccreary/phpunit-tia), the test impact analysis extension that skips the PHPUnit tests a change cannot affect.
+Laravel support for [PHPUnit's test impact analysis](https://docs.phpunit.de/en/14.0/test-impact-analysis.html), which runs only the tests a change can affect.
 
-Line coverage only sees PHP that runs inside `<source>`. It misses the views a Laravel test renders (Blade runs a compiled copy in `storage/`) and the migrations of the tables it queries. Without this package, phpunit-tia can skip a test that a view or migration change affects. Or it falls back to a directory guess that reruns far more than needed.
+PHPUnit records the PHP files inside `<source>` that each test executes. It cannot see the views a Laravel test renders, because Blade runs a compiled copy in `storage/`, or the migrations of the tables it queries. A change to one of those would run no test at all.
 
-With this package, each test is linked to:
+With this package, each test also depends on:
 
 - every view it renders: pages, layouts, includes, Blade components, mail templates.
 - the migrations of every table it queries.
 - the Livewire 4 single-file and multi-file components it renders.
 - the Inertia page component of every response it gets.
 
-New files no test has used yet are resolved too. A new migration runs the tests that use the tables it changes. A new partial or component runs the tests of the views that use it.
-
-phpunit-tia is an in-between step until PHPUnit ships test impact analysis of its own; see [PHPUnit's own test impact analysis](#phpunits-own-test-impact-analysis).
+A new migration runs the tests that use the tables it changes.
 
 ## Requirements
 
-- PHP 8.4 and Laravel 13
-- PHPUnit 13.2.6 or newer
-- [pcov](https://github.com/krakjoe/pcov) or [Xdebug](https://xdebug.org/) in `coverage` mode, for the runs that record. Replaying a recorded baseline works without one.
+- PHP 8.5.12 and Laravel 13
+- PHPUnit 14, which is not released yet. See [Installing before PHPUnit 14 is released](#installing-before-phpunit-14-is-released).
+- [pcov](https://github.com/krakjoe/pcov) or [Xdebug](https://xdebug.org/) in `coverage` mode, for the runs that record. Selecting tests works without one.
 
 ## Setup
 
-Four steps cover a regular Laravel app, including Livewire and Inertia.
-
-**1. Install the package** together with phpunit-tia:
+**1. Install the package:**
 
 ```shell
 composer require --dev fruitcake/phpunit-tia-laravel
 ```
 
-**2. Register the extension** in `phpunit.xml`:
-
-```xml
-<extensions>
-    <bootstrap class="JMac\Testing\PhpUnit\Tia\Extension"/>
-</extensions>
-```
-
-**3. Add the trait** to `tests/TestCase.php`:
+**2. Add the trait** to `tests/TestCase.php`:
 
 ```php
 namespace Tests;
@@ -53,79 +41,83 @@ abstract class TestCase extends BaseTestCase
 }
 ```
 
-**4. Add a `phpunit-tia.php`** next to `phpunit.xml`, so new files are resolved:
+**3. Configure `phpunit.xml`.** PHPUnit needs a cache directory and a `<source>`. The extension keeps track of the migrations, and `<watch>` lists the files every test depends on that are not in `<source>`:
 
-```php
-<?php
+```xml
+<phpunit cacheDirectory=".phpunit.cache">
+    <source>
+        <include>
+            <directory>app</directory>
+        </include>
+    </source>
 
-return [
-    'resolvers' => [
-        Fruitcake\PhpUnitTia\Laravel\LaravelResolver::class,
-    ],
-];
+    <testImpactAnalysis>
+        <watch>
+            <file>bootstrap/app.php</file>
+            <file>bootstrap/providers.php</file>
+            <directory suffix="">config</directory>
+            <directory suffix="">database/factories</directory>
+            <directory suffix="">database/schema</directory>
+            <directory suffix="">database/seeders</directory>
+            <directory suffix="">lang</directory>
+            <directory suffix="">routes</directory>
+            <file>.env.testing</file>
+        </watch>
+    </testImpactAnalysis>
+
+    <extensions>
+        <bootstrap class="Fruitcake\PhpUnitTia\Laravel\Extension"/>
+    </extensions>
+</phpunit>
 ```
 
-That's it. The first run records a baseline. After that, a run only executes the tests your changes can affect and marks the rest as skipped (`S`). Locally the baseline lives in `~/.phpunit-tia`; to use TIA in CI, persist it between runs as described in [phpunit-tia's CI docs](https://github.com/jasonmccreary/phpunit-tia#ci-workflows).
+Do not watch `database/migrations` or `resources/views`. This package links those to the tests that use them, and watching them would run every test for a new file.
 
-Useful switches, all from phpunit-tia:
+Record with a full run, then run only what a change affects:
 
 ```shell
-PHPUNIT_TIA=0 php artisan test        # run everything, ignore TIA
-PHPUNIT_TIA_FRESH=1 php artisan test  # rebuild the baseline
-PHPUNIT_TIA_DEBUG=1 php artisan test  # explain why each test ran
+vendor/bin/phpunit --record-test-impact-data   # run everything and record
+vendor/bin/phpunit --only-impacted             # run what changed since the recording
+vendor/bin/phpunit --explain-impacted          # show which tests would run, and why
 ```
+
+PHPUnit compares file contents with what it recorded, so it needs no git. Its documentation covers the other options, such as `--impacted-by` and restoring the cache directory in CI.
 
 ## What runs after a change
 
-A changed file that a test is already linked to runs that test. For new files, the resolver answers only when it is sure. Otherwise it leaves the file to phpunit-tia's fallback, which runs the tests linked to other files in the same directory.
-
 | Change | Runs |
 | --- | --- |
-| A view, component or migration a test used | That test |
-| New migration that alters `invoices` | The tests that use `invoices` |
-| New migration with `->constrained('users')` or `->on('users')` | Also the tests that use `users` |
-| New migration that only creates a new table | Nothing; no test can use that table yet |
-| New migration that alters a table with no earlier migration (such as a package's table) | Fallback |
-| New migration it cannot fully read: `Schema::connection()`, `Schema::table($this->table)`, concatenated SQL, a model, `app('db')` | Fallback |
-| New partial, Blade component or Livewire component | The tests of the views, `app/` classes and route files that use it, directly or through other views |
-| New view that nothing uses yet | Fallback |
-| Any new view, while some view picks one at runtime (`@include($name)`, `<x-dynamic-component :component="$name">`, `@livewire($name)`) | Fallback |
-| A class with no executable lines (an enum with only cases, an interface, a class with only constants) | The tests of the files that name it: through `use`, its full name (also as a string), or its short name in the same namespace |
-| A new class that nothing names yet | Fallback |
+| A view, Blade component, Livewire component or Inertia page a test rendered | That test |
+| A migration | The tests that query one of its tables |
+| New migration that alters `invoices` | The tests that query `invoices` |
+| New migration with `->constrained('users')` or `->on('users')` | Also the tests that query `users` |
+| New migration that only creates a new table | Nothing. No test can use that table yet |
+| New migration it cannot fully read: `Schema::connection()`, `Schema::table($this->table)`, concatenated SQL, a model, `app('db')` | Every test that queries a table |
+| New view, partial or component | Nothing by itself. The view you change to use it runs its tests |
+| A class a test executed | That test |
+| A class in `<source>` that no test executed a line of, such as an enum with only cases or an interface | Every test |
+| A new class in `<source>` | Every test, unless you list its directory in PHPUnit's `<addedFilesAreReachedThroughChanges>` |
 | A class that only runs while the application boots, such as the route registration of a Filament resource | The tests that use it after booting |
-| A service provider | Every test |
-| A config or route file, `bootstrap/app.php`, a factory, a seeder, a schema dump, a translation or `.env.testing` | Every test |
-| Any other test code, such as the base `TestCase`, a trait or a fixture | Every test |
+| A service provider | Every test that boots the application |
+| A file or a new file in a watched directory | Every test |
+| The base `TestCase`, a trait of a test, or another PHP file in a test suite directory | The tests that use it, or every test |
+| `composer.lock`, the PHP or PHPUnit version, or `phpunit.xml` settings that change what runs | Every test, and the next recording starts over |
 
 Everything from `setUp()` to `tearDown()` counts, so a request, factory or seeder in `setUp()` links its views and tables too.
 
-Booting the application is the exception. Every test boots it, and booting registers the routes of every Filament resource and page, so coverage would link each test to each of them, and a change to one resource would run the whole suite. The package leaves the boot out of the coverage and links the service providers it loaded instead.
+Booting the application is the exception. Every test boots it, and booting registers the routes of every Filament resource and page. PHPUnit would make each test depend on each of them, and a change to one resource would run the whole suite. The package leaves the boot out of what PHPUnit records for a test and registers the service providers it loaded instead.
+
+### How migrations are linked
+
+PHPUnit decides which tests to run before any code of a test runs, and it has no place for an extension that says what a new file affects. So the extension writes one small file per table to `laravel-tables` in PHPUnit's cache directory, before PHPUnit selects the tests. Each file lists the migrations that touch the table, with a hash of each. A test registers the files of the tables it queried. A new or changed migration changes the file of each table it touches, and PHPUnit runs the tests that registered one of them.
+
+A table without migrations, such as the table of a package, gets an empty file once a test queries it. The first migration that touches it then runs those tests.
+
+Keep `laravel-tables` with the rest of the cache directory when you restore it in CI.
 
 ## Customizing
 
 None of this is needed for a regular setup.
-
-### Your TestCase already has `setUp()`
-
-The trait brings its own `setUp()`. Alias it and call it first:
-
-```php
-abstract class TestCase extends BaseTestCase
-{
-    use RunWithLaravelTia {
-        RunWithLaravelTia::setUp as tiaSetUp;
-    }
-
-    protected function setUp(): void
-    {
-        $this->tiaSetUp();
-
-        // ...
-    }
-}
-```
-
-A test that phpunit-tia skips never gets past that call, but `tearDown()` still runs. Guard any of your own teardown that needs the application with `if (! $this->skippedByTia())`.
 
 ### Your TestCase already has `refreshApplication()`
 
@@ -149,23 +141,19 @@ abstract class TestCase extends BaseTestCase
 
 Without it, every test is linked again to each class the boot runs, such as every Filament resource.
 
-### You already use `RunWithTia`
-
-Swap it for `RunWithLaravelTia`, which includes it. Use `RunWithLaravelTia` rather than its parts, so that moving to [PHPUnit's own test impact analysis](#phpunits-own-test-impact-analysis) does not touch your `TestCase`.
-
 ### Migrations outside `database/migrations`
 
-Recording follows every directory the migrator runs, `loadMigrationsFrom()` paths included. The resolver treats any file that extends `Migration` as a migration. It looks for the earlier migrations of its tables in `database/migrations` and in its own directory. When a module alters a table created elsewhere, pass those paths (globs work):
+The extension reads `database/migrations` next to `phpunit.xml`. List every directory the migrator runs when you have more. Globs work:
 
-```php
-return [
-    'resolvers' => [
-        new Fruitcake\PhpUnitTia\Laravel\LaravelResolver(
-            migrationPaths: ['database/migrations', 'modules/*/database/migrations'],
-        ),
-    ],
-];
+```xml
+<extensions>
+    <bootstrap class="Fruitcake\PhpUnitTia\Laravel\Extension">
+        <parameter name="migrations" value="database/migrations,modules/*/database/migrations"/>
+    </bootstrap>
+</extensions>
 ```
+
+A migration in a directory that is not listed changes no table file, so it runs no test.
 
 ### Choosing what is recorded
 
@@ -205,58 +193,24 @@ final class FixtureFiles implements Collector
 
 Return the same collector instances every time, as above, so a collector can keep what it reads between tests.
 
-### Files of your own that every test depends on
+`tearDown()` hands the files to PHPUnit's `registerFixture()`. A file that no longer exists by then is left out.
 
-Coverage doesn't see files outside `<source>`, so no test is linked to them. `ApplicationResolver` runs every test for the ones every Laravel app has (`ApplicationResolver::PATHS`), and for test code that is not a test itself: any other file in the test suite directories of your `phpunit.xml` or the `autoload-dev` paths of your `composer.json`, such as `tests/TestCase.php` beside `tests/Unit` and `tests/Feature`. Add paths of your own, such as a script that tests run:
+## Installing before PHPUnit 14 is released
 
-```php
-use Fruitcake\PhpUnitTia\Laravel\LaravelResolver;
-use Fruitcake\PhpUnitTia\Laravel\Resolvers\ApplicationResolver;
+PHPUnit 14 lives on PHPUnit's `main` branch for now, and two packages every Laravel app installs do not allow it yet: `orchestra/testbench-core` conflicts with PHPUnit 13.5 and newer, and `nunomaduro/collision` with PHPUnit 14. Composer applies those conflicts to `14.0.x-dev` too, even behind an inline alias.
 
-return [
-    'resolvers' => [
-        new LaravelResolver(applicationPaths: [...ApplicationResolver::PATHS, 'scripts/*']),
-    ],
-];
-```
+The `composer.json` of this package works around that for its own tests. It defines `phpunit/phpunit` as a package of its own that points at PHPUnit's `main` branch, and aliases it to 13.4.99. The requirements in that definition are a copy of PHPUnit's and need updating when PHPUnit changes them. An app that wants to try this has to copy the `repositories` entry and the `phpunit/phpunit` requirement.
 
-### Choosing how new files are resolved
+Both go once PHPUnit 14 is tagged and Testbench and Collision allow it. The requirement then becomes `^14.0`.
 
-`LaravelResolver` combines `ApplicationResolver`, `MigrationResolver`, `ViewResolver` and `ClassResolver` from `Fruitcake\PhpUnitTia\Laravel\Resolvers`, in that order. Register them separately to leave one out or to put a resolver of your own between them. Each implements phpunit-tia's `EdgeAwareResolver`:
-
-```php
-use Fruitcake\PhpUnitTia\Laravel\Resolvers\ApplicationResolver;
-use Fruitcake\PhpUnitTia\Laravel\Resolvers\ClassResolver;
-use Fruitcake\PhpUnitTia\Laravel\Resolvers\MigrationResolver;
-use Fruitcake\PhpUnitTia\Laravel\Resolvers\ViewResolver;
-
-return [
-    'resolvers' => [
-        ApplicationResolver::class,
-        new MigrationResolver(['database/migrations', 'modules/*/database/migrations']),
-        App\Testing\TranslationResolver::class,
-        ViewResolver::class,
-        ClassResolver::class,
-    ],
-];
-```
-
-A resolver returns the test files a changed path affects, an empty list when it affects none, or `null` to leave the path to the next resolver.
-
-## PHPUnit's own test impact analysis
-
-phpunit-tia is an in-between step. [sebastianbergmann/phpunit#6919](https://github.com/sebastianbergmann/phpunit/pull/6919) adds test impact analysis to PHPUnit itself, and this package will move to it once that is released. What changes for an app:
-
-- `RunWithLaravelTia` and your own collectors stay. The collectors hand their files to PHPUnit's `registerFixture()` instead of to phpunit-tia, and phpunit-tia's skipping (`S`, `skippedByTia()`) goes: PHPUnit does not run the tests a change cannot affect.
-- `phpunit-tia.php` and the resolvers go. PHPUnit has no place for an extension that decides what a new file affects. Files every test depends on are watched in `phpunit.xml`, and a new migration is matched to the tests of its tables through a file per table that the tests register.
-- phpunit-tia's extension in `phpunit.xml` is replaced by PHPUnit's own options, such as `--record-test-impact-data` and `--only-impacted`.
+`BootCoverage` calls into PHPUnit's internal `PHPUnit\Runner\CodeCoverage`, which PHPUnit may change without notice until 14.0 is final, and after.
 
 ## Caveats
 
-- `RefreshDatabase` migrates and seeds once per process, in the first test. Only that test is linked to the tables the seeders touch. Use `DatabaseMigrations` or seed in `setUp()` to link every test.
+- `RefreshDatabase` migrates and seeds once per process, before the first test's files are collected. No test is linked to the tables only the seeders touch. Seed in `setUp()` to link a test to them.
 - Inertia pages are linked, not the JavaScript components they import. A PHP test sees which page renders, not what it looks like.
-- New views are found in `resources/views`, new Livewire components in Livewire's default locations, and their users in `resources/views`, `app/` and `routes/`. Files elsewhere, such as package views, are still linked once a test renders them; only new ones fall back.
-- Table names are read with regular expressions, not a SQL parser. A missed table means fewer links, so keep a full run on your main branch as the baseline.
+- Table names are read with regular expressions, not a SQL parser. A missed table means a test is not linked to its migrations, so keep a full run on your main branch.
+- PHPUnit records per test method and compares file contents. A change to a comment in a migration or view runs its tests too.
 
 ## Testing
 
@@ -264,7 +218,7 @@ phpunit-tia is an in-between step. [sebastianbergmann/phpunit#6919](https://gith
 composer test
 ```
 
-The end-to-end tests run the fixture app in `tests/Fixtures/app` with the real extension, so they need pcov or Xdebug. Without a coverage driver they are skipped.
+The end-to-end tests run the fixture app in `tests/Fixtures/app` with the real PHPUnit binary, so they need pcov or Xdebug. Without a coverage driver they are skipped.
 
 ## License
 

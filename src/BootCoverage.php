@@ -33,19 +33,27 @@ final class BootCoverage
      */
     public static function leaveOut(TestCase $test, Closure $boot): void
     {
-        if (! self::isCollecting($test)) {
+        $coverage = CodeCoverage::instance();
+        $forTestImpactDataOnly = self::isCollectedForTestImpactDataOnly($test);
+
+        if (! $coverage->isActive() || (! $forTestImpactDataOnly && ! self::isCollectedForCoverage($test))) {
             $boot();
 
             return;
         }
 
-        $coverage = CodeCoverage::instance();
+        // Stopping records what the test executed so far; the stop after the
+        // test records it again, with everything from here on.
         $coverage->stop(false);
+
+        // PHPUnit records what runs between tests for every test of the
+        // class, which is where the boot would end up now.
+        $coverage->pauseRecordingWhatIsExecutedOutsideOfTests();
 
         try {
             $boot();
         } finally {
-            $coverage->start($test);
+            $coverage->start($test, $forTestImpactDataOnly);
         }
     }
 
@@ -81,16 +89,22 @@ final class BootCoverage
     }
 
     /**
-     * The same check TestRunner::run() makes before it starts collecting:
-     * starting coverage for a test PHPUnit leaves out would record it.
+     * The same checks TestRunner::run() makes before it starts collecting:
+     * starting coverage in another way than PHPUnit did would add the test to
+     * a coverage report it is left out of, or the other way around.
      */
-    private static function isCollecting(TestCase $test): bool
+    private static function isCollectedForCoverage(TestCase $test): bool
     {
-        if (! CodeCoverage::instance()->isActive()) {
-            return false;
-        }
-
         return Registry::get()->disableCoverageTargeting()
             || (new CodeCoverageMetadata)->shouldCodeCoverageBeCollectedFor($test);
+    }
+
+    /**
+     * A test that opted out of coverage is still collected, for the test
+     * impact data alone.
+     */
+    private static function isCollectedForTestImpactDataOnly(TestCase $test): bool
+    {
+        return CodeCoverage::instance()->isRecordingTestImpactData() && ! self::isCollectedForCoverage($test);
     }
 }
